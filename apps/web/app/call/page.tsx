@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import VoiceOrb from "@/components/VoiceOrb";
@@ -21,7 +21,7 @@ function cleanForSpeech(text: string): string {
     .trim();
 }
 
-export default function Call() {
+function CallContent() {
   const params = useSearchParams();
   const router = useRouter();
   const lang = params.get("lang") ?? "hi";
@@ -604,5 +604,19 @@ export default function Call() {
       {/* Slide-up Notes / Canvas Sheet */}
       <CanvasSheet cards={cards} open={canvasOpen} onClose={() => setCanvasOpen(false)} />
     </div>
+  );
+}
+
+export default function Call() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-paper text-ink flex items-center justify-center text-sm text-ink/60">
+          Saathi load ho rahi hai...
+        </div>
+      }
+    >
+      <CallContent />
+    </Suspense>
   );
 }
