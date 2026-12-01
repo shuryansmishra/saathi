@@ -1,0 +1,47 @@
+services:
+  # 1. Next.js Frontend (Root path: /)
+  - type: web
+    name: web
+    runtime: node
+    rootDir: apps/web
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    plan: free
+    envVars:
+      - key: NODE_VERSION
+        value: 20.x
+      - key: NEXT_PUBLIC_AGENT_WS
+        fromService:
+          type: web
+          name: agent
+          property: host
+
+  # 2. FastAPI Backend API (Path: /api)
+  - type: web
+    name: api
+    runtime: python
+    rootDir: apps/api
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    plan: free
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: GEMINI_API_KEY
+        sync: false
+
+  # 3. FastAPI Voice Agent (Internal Private Service / WebSocket)
+  - type: pserv # Private Service (Internal)
+    name: agent
+    runtime: python
+    rootDir: apps/agent
+    buildCommand: pip install -r requirements.txt
+    startCommand: python bot.py
+    plan: free
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.11.9
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: TUTOR_MODEL
+        value: gemini-3.5-flash-lite

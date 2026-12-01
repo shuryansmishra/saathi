@@ -1,6 +1,15 @@
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   reactStrictMode: true,
+  async rewrites() {
+    const apiBackend = process.env.API_BACKEND_URL || "http://localhost:8000";
+    return [
+      {
+        source: "/api/:path*",
+        destination: `${apiBackend}/api/:path*`,
+      },
+    ];
+  },
   async headers() {
     return [{
       source: "/:path*",

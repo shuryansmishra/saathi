@@ -1,0 +1,57 @@
+name: saathi
+region: blr # Bangalore, India
+services:
+  # 1. Web Service (Next.js Frontend on "/")
+  - name: web
+    source_dir: apps/web
+    build_command: npm install && npm run build
+    run_command: npm start
+    environment_slug: node-js
+    instance_count: 1
+    instance_size_slug: basic-xxs
+    http_port: 3000
+    routes:
+      - path: /
+    envs:
+      - key: NEXT_PUBLIC_AGENT_WS
+        scope: RUN_AND_BUILD_TIME
+        value: ${agent.LIVE_URL}
+
+  # 2. API Service (FastAPI on "/api")
+  - name: api
+    source_dir: apps/api
+    build_command: pip install -r requirements.txt
+    run_command: uvicorn app.main:app --host 0.0.0.0 --port 8080
+    environment_slug: python
+    instance_count: 1
+    instance_size_slug: basic-xxs
+    http_port: 8080
+    routes:
+      - path: /api
+    envs:
+      - key: GEMINI_API_KEY
+        scope: RUN_TIME
+        type: SECRET
+      - key: DATABASE_URL
+        scope: RUN_TIME
+        value: postgresql+asyncpg://saathi:saathi@localhost:5432/saathi
+
+# 3. Agent Service (FastAPI / Internal WebSocket)
+services:
+  - name: agent
+    source_dir: apps/agent
+    build_command: pip install -r requirements.txt
+    run_command: python bot.py
+    environment_slug: python
+    instance_count: 1
+    instance_size_slug: basic-xxs
+    http_port: 7860
+    internal_ports:
+      - 7860
+    envs:
+      - key: GEMINI_API_KEY
+        scope: RUN_TIME
+        type: SECRET
+      - key: TUTOR_MODEL
+        scope: RUN_TIME
+        value: gemini-3.5-flash-lite
