@@ -1,9 +1,9 @@
 "use client";
 // Google OAuth redirect target: /auth/callback?token=<jwt>
-import { useEffect } from "react";
+import { Suspense, useEffect } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 
-export default function AuthCallback() {
+function CallbackHandler() {
   const router = useRouter();
   const params = useSearchParams();
 
@@ -18,4 +18,12 @@ export default function AuthCallback() {
   }, [params, router]);
 
   return <main className="p-8 font-display">login ho raha hai...</main>;
+}
+
+export default function AuthCallback() {
+  return (
+    <Suspense fallback={<main className="p-8 font-display">loading...</main>}>
+      <CallbackHandler />
+    </Suspense>
+  );
 }

@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import VoiceOrb from "@/components/VoiceOrb";
@@ -7,7 +7,7 @@ import CanvasSheet, { type Card } from "@/components/CanvasSheet";
 
 const AGENT_WS = process.env.NEXT_PUBLIC_AGENT_WS ?? "ws://localhost:7860/ws";
 
-export default function Call() {
+function CallContent() {
   const params = useSearchParams();
   const router = useRouter();
   const lang = params.get("lang") ?? "hi";
@@ -413,5 +413,19 @@ export default function Call() {
       {/* Slide-up Notes / Canvas Sheet */}
       <CanvasSheet cards={cards} open={canvasOpen} onClose={() => setCanvasOpen(false)} />
     </div>
+  );
+}
+
+export default function Call() {
+  return (
+    <Suspense
+      fallback={
+        <div className="min-h-screen bg-paper flex items-center justify-center font-display text-ink">
+          Saathi shuru ho raha hai...
+        </div>
+      }
+    >
+      <CallContent />
+    </Suspense>
   );
 }

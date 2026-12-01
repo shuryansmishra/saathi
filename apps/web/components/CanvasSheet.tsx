@@ -2,7 +2,7 @@
 // Slide-up canvas for diagrams / steps / notes ("write this down").
 import { useEffect, useRef } from "react";
 
-type Card = { type: string; content: string; lang?: string };
+export type Card = { type: string; content: string; lang?: string };
 
 export default function CanvasSheet({ cards, open, onClose }: {
   cards: Card[]; open: boolean; onClose: () => void;
