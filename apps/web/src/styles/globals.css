@@ -1,0 +1,87 @@
+@import "tailwindcss";
+
+@theme {
+  /* ── Warm Tactile Paper Palette ── */
+  --color-paper: #FFF8F0;
+  --color-cream: #F5E6D3;
+  --color-terracotta: #C4704B;
+  --color-terracotta-light: #D4906B;
+  --color-sage: #5F8D6E;
+  --color-sage-light: #83A990;
+  --color-ink: #2C241E;
+  --color-ink-light: #6E5F53;
+  --color-dark-bg: #181412;
+  --color-dark-surface: #241E1A;
+  --color-dark-card: #2E2722;
+
+  /* ── Typography ── */
+  --font-sans: "Noto Sans", "Noto Sans Devanagari", "Noto Sans Gujarati",
+    "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Gurmukhi", system-ui,
+    -apple-system, sans-serif;
+  --font-display: "Noto Sans", system-ui, sans-serif;
+
+  /* ── Motion ── */
+  --ease-calm: cubic-bezier(0.25, 0.1, 0.25, 1);
+  --duration-slow: 600ms;
+  --duration-normal: 400ms;
+}
+
+/* ── Base ── */
+@layer base {
+  :root {
+    --background: #FFF8F0;
+    --foreground: #2C241E;
+    --accent: #C4704B;
+    --success: #5F8D6E;
+    --card: #F5E6D3;
+    --muted: #7A6B5F;
+    font-size: 18px;
+    line-height: 1.6;
+  }
+
+  .dark {
+    --background: #181412;
+    --foreground: #EDE3D8;
+    --accent: #D4906B;
+    --success: #83A990;
+    --card: #2E2722;
+    --muted: #A39386;
+  }
+
+  body {
+    background-color: var(--background);
+    color: var(--foreground);
+    font-family: var(--font-sans);
+    transition: background-color var(--duration-normal) var(--ease-calm),
+      color var(--duration-normal) var(--ease-calm);
+    margin: 0;
+    padding: 0;
+  }
+
+  /* Dyslexia-friendly font toggle */
+  .dyslexia-font {
+    font-family: "OpenDyslexic", "Noto Sans", sans-serif;
+    letter-spacing: 0.05em;
+    word-spacing: 0.1em;
+  }
+}
+
+/* ── Tactile Card & Visual Enhancements ── */
+.card-hand-drawn {
+  border-radius: 18px;
+  background-color: var(--card);
+  border: 1.5px solid #E2D2BF;
+  box-shadow: 0 4px 16px rgba(44, 36, 30, 0.04), 0 1px 3px rgba(44, 36, 30, 0.08);
+  transition: transform 0.2s cubic-bezier(0.25, 0.1, 0.25, 1), box-shadow 0.2s ease;
+}
+
+.dark .card-hand-drawn {
+  border-color: #3D332B;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.3);
+}
+
+/* Ensure circular shapes are ALWAYS true circles */
+.circle-orb {
+  border-radius: 9999px !important;
+  overflow: hidden;
+}

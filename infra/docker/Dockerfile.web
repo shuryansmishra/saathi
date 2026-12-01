@@ -1,0 +1,29 @@
+FROM node:20-alpine AS base
+
+FROM base AS deps
+WORKDIR /app
+RUN corepack enable && corepack prepare pnpm@9.0.0 --activate
+COPY package.json pnpm-workspace.yaml turbo.json ./
+COPY apps/web/package.json ./apps/web/
+COPY packages/ui-kit/package.json ./packages/ui-kit/
+RUN pnpm install --frozen-lockfile || pnpm install
+
+FROM base AS builder
+WORKDIR /app
+RUN corepack enable && corepack prepare pnpm@9.0.0 --activate
+COPY --from=deps /app/node_modules ./node_modules
+COPY . .
+ENV NEXT_TELEMETRY_DISABLED=1
+RUN pnpm --filter @saathi/web build || (cd apps/web && pnpm build)
+
+FROM base AS runner
+WORKDIR /app
+ENV NODE_ENV=production
+ENV PORT=3000
+COPY --from=builder /app/apps/web/public ./apps/web/public
+COPY --from=builder /app/apps/web/.next ./apps/web/.next
+COPY --from=builder /app/apps/web/node_modules ./apps/web/node_modules
+COPY --from=builder /app/apps/web/package.json ./apps/web/package.json
+
+EXPOSE 3000
+CMD ["node", "apps/web/node_modules/next/dist/bin/next", "start", "apps/web"]

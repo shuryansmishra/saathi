@@ -1,0 +1,17 @@
+{
+  "name": "Saathi",
+  "short_name": "Saathi",
+  "description": "Voice-first AI study buddy for every Indian student",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#FFF8F0",
+  "theme_color": "#C4704B",
+  "orientation": "portrait",
+  "icons": [
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ],
+  "lang": "hi",
+  "dir": "ltr",
+  "categories": ["education"]
+}

@@ -1,0 +1,25 @@
+# Caddy configuration for Oracle Cloud ARM Free Tier (auto Let's Encrypt SSL)
+{
+    email admin@saathi.study
+}
+
+saathi.study {
+    encode gzip zstd
+
+    # API endpoints
+    handle /api/* {
+        uri strip_prefix /api
+        reverse_proxy api:8000
+    }
+
+    # LiveKit WebRTC signaling
+    handle /livekit/* {
+        uri strip_prefix /livekit
+        reverse_proxy livekit:7880
+    }
+
+    # Next.js Frontend
+    handle {
+        reverse_proxy web:3000
+    }
+}

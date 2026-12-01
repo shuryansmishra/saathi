@@ -1,0 +1,44 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: saathi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: saathi-api
+  namespace: saathi
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: saathi-api
+  template:
+    metadata:
+      labels:
+        app: saathi-api
+    spec:
+      containers:
+        - name: api
+          image: saathi/api:latest
+          ports:
+            - containerPort: 8000
+          resources:
+            requests:
+              memory: "256Mi"
+              cpu: "200m"
+            limits:
+              memory: "512Mi"
+              cpu: "500m"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: saathi-api
+  namespace: saathi
+spec:
+  selector:
+    app: saathi-api
+  ports:
+    - port: 8000
+      targetPort: 8000

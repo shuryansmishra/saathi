@@ -1,0 +1,17 @@
+{
+  "name": "saathi",
+  "private": true,
+  "workspaces": ["apps/*", "packages/*"],
+  "scripts": {
+    "dev": "turbo dev",
+    "build": "turbo build",
+    "lint": "turbo lint",
+    "dev:web": "cd apps/web && pnpm dev",
+    "dev:api": "cd apps/api && uvicorn src.main:app --reload --port 8000",
+    "dev:agent": "cd apps/agent && python -m src.main"
+  },
+  "devDependencies": {
+    "turbo": "^2.0.0"
+  },
+  "packageManager": "pnpm@9.0.0"
+}

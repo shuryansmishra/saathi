@@ -1,0 +1,25 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: saathi-agent
+  namespace: saathi
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: saathi-agent
+  template:
+    metadata:
+      labels:
+        app: saathi-agent
+    spec:
+      containers:
+        - name: agent
+          image: saathi/agent:latest
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "500m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"

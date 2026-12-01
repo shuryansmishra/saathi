@@ -1,0 +1,25 @@
+name: Deploy Saathi to Oracle ARM Free Tier
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Code
+        uses: actions/checkout@v4
+
+      - name: Deploy to Oracle Server via SSH
+        uses: appleboy/ssh-action@master
+        with:
+          host: ${{ secrets.ORACLE_VM_IP }}
+          username: ubuntu
+          key: ${{ secrets.ORACLE_SSH_PRIVATE_KEY }}
+          script: |
+            cd /home/ubuntu/wisper_scaler_hack-2026 || git clone https://github.com/shuryansmishra/wisper_scaler_hack-2026.git
+            cd /home/ubuntu/wisper_scaler_hack-2026
+            git pull origin main
+            docker compose -f infra/compose.yaml up -d --build
+            echo "Deployment to Oracle ARM completed successfully."
