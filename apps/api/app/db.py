@@ -5,6 +5,7 @@ from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import DeclarativeBase
 from datetime import datetime, timezone
 import uuid
+from .config import settings
 
 
 def utcnow():
