@@ -114,27 +114,30 @@ async def websocket_endpoint(websocket: WebSocket):
                 if audio_b64:
                     try:
                         audio_bytes = base64.b64decode(audio_b64)
-                        logger.info(f"Received user audio recording ({len(audio_bytes)} bytes)")
+                        mime_type = parsed.get("mimeType", "audio/webm") if isinstance(parsed, dict) else "audio/webm"
+                        clean_mime = mime_type.split(";")[0].strip()
+                        logger.info(f"Received user audio recording ({len(audio_bytes)} bytes, {clean_mime})")
 
-                        audio_part = {"mime_type": "audio/webm", "data": audio_bytes}
+                        audio_part = {"mime_type": clean_mime, "data": audio_bytes}
                         audio_prompt = (
-                            f"You are Saathi, an Indian AI study buddy talking with a student in {lang} or Hinglish.\n"
-                            "Listen carefully to what the student said in this audio recording.\n"
-                            "1. On line 1 write what they said: STUDENT: <transcription in Hindi/English/Gujarati>\n"
-                            "2. On line 2 write Saathi's reply: SAATHI: <warm 1-2 sentence response with an analogy if correcting a mistake, plus 1 check question>\n"
-                            "3. If they made a conceptual mistake (like plants eat soil), gently correct them without making them feel bad."
+                            f"You are Saathi, an Indian AI study buddy speaking with a student in {lang} or Hinglish.\n"
+                            "Listen carefully to this audio recording.\n"
+                            "Format your response EXACTLY as:\n"
+                            "STUDENT: <transcription of what the student said in Hindi/English/Hinglish>\n"
+                            "SAATHI: <warm, concise 1-2 sentence response explaining simply or correcting a misconception gently, followed by ONE check question>\n"
                         )
 
-                        ai_res = await asyncio.to_thread(model.generate_content, [audio_part, audio_prompt])
-                        full_text = ai_res.text
+                        res = await asyncio.to_thread(chat.send_message, [audio_part, audio_prompt])
+                        full_text = res.text
                         student_text = ""
                         saathi_text = full_text
 
                         for line in full_text.splitlines():
-                            if line.startswith("STUDENT:") or line.startswith("**STUDENT:**"):
-                                student_text = line.split(":", 1)[1].strip().strip('"*')
-                            elif line.startswith("SAATHI:") or line.startswith("**SAATHI:**"):
-                                saathi_text = line.split(":", 1)[1].strip().strip('"*')
+                            line_clean = line.strip()
+                            if line_clean.startswith("STUDENT:") or line_clean.startswith("**STUDENT:**"):
+                                student_text = line_clean.split(":", 1)[1].strip().strip('"*')
+                            elif line_clean.startswith("SAATHI:") or line_clean.startswith("**SAATHI:**"):
+                                saathi_text = line_clean.split(":", 1)[1].strip().strip('"*')
 
                         if student_text:
                             await websocket.send_json({
@@ -143,13 +146,39 @@ async def websocket_endpoint(websocket: WebSocket):
                                 "text": student_text
                             })
 
+                        # Extract any canvas json if present
+                        card_data = None
+                        if "```json" in saathi_text:
+                            parts = saathi_text.split("```json")
+                            clean_saathi = parts[0].strip()
+                            try:
+                                json_str = parts[1].split("```")[0].strip()
+                                card_json = json.loads(json_str)
+                                if "canvas" in card_json:
+                                    card_data = card_json["canvas"]
+                            except Exception:
+                                pass
+                            if clean_saathi:
+                                saathi_text = clean_saathi
+
                         await websocket.send_json({
                             "type": "transcript",
                             "role": "saathi",
                             "text": saathi_text
                         })
+
+                        if card_data:
+                            await websocket.send_json({
+                                "type": "canvas",
+                                "card": card_data
+                            })
                     except Exception as e:
                         logger.error(f"Error processing audio recording: {e}")
+                        await websocket.send_json({
+                            "type": "transcript",
+                            "role": "saathi",
+                            "text": "माफ़ कीजिए, आपकी आवाज़ साफ़ नहीं आई। क्या आप दोबारा बोलेंगे या लिखकर बताएंगे?"
+                        })
                     continue
 
                 # Process Text from student
@@ -206,5 +235,4 @@ async def websocket_endpoint(websocket: WebSocket):
         logger.error(f"WebSocket session ended: {e}")
 
 if __name__ == "__main__":
-    port = int(os.environ.get("PORT", 7860))
-    uvicorn.run(app, host="0.0.0.0", port=port)
+    uvicorn.run(app, host="0.0.0.0", port=7860)

@@ -1,5 +1,6 @@
 "use client";
-import { Suspense, useEffect, useRef, useState } from "react";
+
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import VoiceOrb from "@/components/VoiceOrb";
@@ -7,104 +8,287 @@ import CanvasSheet, { type Card } from "@/components/CanvasSheet";
 
 const AGENT_WS = process.env.NEXT_PUBLIC_AGENT_WS ?? "ws://localhost:7860/ws";
 
-function CallContent() {
+function cleanForSpeech(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, "")
+    .replace(/\*\*([^*]+)\*\*/g, "$1")
+    .replace(/\*([^*]+)\*/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/#+\s*/g, "")
+    .replace(/[-*•]\s+/g, "")
+    .replace(/\n+/g, " ")
+    .replace(/🎯|🌿|⚡|📐|🧬|✍️|🎙️|🔴|⏹️|👋/g, "")
+    .trim();
+}
+
+export default function Call() {
   const params = useSearchParams();
   const router = useRouter();
   const lang = params.get("lang") ?? "hi";
   const topic = params.get("topic");
 
   const [captions, setCaptions] = useState<{ who: string; text: string }[]>([]);
-  const [state, setState] = useState<"listening" | "speaking" | "idle">("idle");
+  const [state, setState] = useState<"listening" | "speaking" | "idle" | "thinking">("idle");
   const [cards, setCards] = useState<Card[]>([]);
   const [canvasOpen, setCanvasOpen] = useState(false);
   const [connected, setConnected] = useState(false);
   const [inputVal, setInputVal] = useState("");
-  const [isRecording, setIsRecording] = useState(false);
+  const [liveTranscript, setLiveTranscript] = useState("");
+  const [recordingSeconds, setRecordingSeconds] = useState(0);
+  const [micError, setMicError] = useState<string | null>(null);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const audioStreamRef = useRef<MediaStream | null>(null);
+  const audioContextRef = useRef<AudioContext | null>(null);
   const recognitionRef = useRef<any>(null);
   const levelRef = useRef(0);
+  const rafRef = useRef<number>(0);
+  const timerRef = useRef<any>(null);
   const chatBottomRef = useRef<HTMLDivElement | null>(null);
   const topicSentRef = useRef(false);
 
   // Auto-scroll chat to latest message
   useEffect(() => {
     chatBottomRef.current?.scrollIntoView({ behavior: "smooth" });
-  }, [captions]);
+  }, [captions, liveTranscript, state]);
 
-  // Speech Recognition Setup
-  const initSpeechRecognition = () => {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRecognition) return null;
+  // Clean speech synthesis wrapper
+  const speakText = (text: string) => {
+    if (!("speechSynthesis" in window)) {
+      setTimeout(() => setState("idle"), 2500);
+      return;
+    }
 
-    const recognition = new SpeechRecognition();
-    recognition.continuous = false;
-    recognition.interimResults = false;
-
-    const langMap: Record<string, string> = {
-      hi: "hi-IN",
-      en: "en-IN",
-      gu: "gu-IN",
-      ta: "ta-IN",
-      te: "te-IN",
-      pa: "pa-IN",
-    };
-    recognition.lang = langMap[lang] || "hi-IN";
-
-    recognition.onstart = () => {
-      setIsRecording(true);
-      setState("listening");
-      levelRef.current = 0.65;
-    };
-
-    recognition.onresult = (event: any) => {
-      const transcript = event.results[0][0].transcript.trim();
-      if (transcript && wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(JSON.stringify({ type: "user_speech", text: transcript }));
+    try {
+      window.speechSynthesis.cancel();
+      const cleaned = cleanForSpeech(text);
+      if (!cleaned) {
+        setState("idle");
+        return;
       }
-    };
 
-    recognition.onerror = (e: any) => {
-      console.warn("Speech recognition error:", e);
-      setIsRecording(false);
+      const utterance = new SpeechSynthesisUtterance(cleaned);
+      const voiceLangMap: Record<string, string> = {
+        hi: "hi-IN",
+        en: "en-IN",
+        gu: "gu-IN",
+        ta: "ta-IN",
+        te: "te-IN",
+        pa: "pa-IN",
+      };
+      utterance.lang = voiceLangMap[lang] || "hi-IN";
+      utterance.rate = 1.0;
+
+      // Select matching voice if available
+      const voices = window.speechSynthesis.getVoices();
+      const targetLang = voiceLangMap[lang] || "hi-IN";
+      const matched = voices.find(
+        (v) => v.lang.replace("_", "-") === targetLang || v.lang.startsWith(targetLang.slice(0, 2))
+      );
+      if (matched) utterance.voice = matched;
+
+      utterance.onstart = () => {
+        setState("speaking");
+        levelRef.current = 0.8;
+      };
+
+      utterance.onend = () => {
+        setState("idle");
+        levelRef.current = 0;
+      };
+
+      utterance.onerror = () => {
+        setState("idle");
+        levelRef.current = 0;
+      };
+
+      window.speechSynthesis.speak(utterance);
+    } catch (e) {
+      console.warn("Speech synthesis error:", e);
       setState("idle");
       levelRef.current = 0;
-    };
+    }
+  };
 
-    recognition.onend = () => {
-      setIsRecording(false);
+  const stopSpeaking = () => {
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+    }
+    setState("idle");
+    levelRef.current = 0;
+  };
+
+  // Start real Audio Recording via MediaRecorder + live volume meter
+  const startRecording = async () => {
+    setMicError(null);
+    stopSpeaking();
+
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      audioStreamRef.current = stream;
+
+      // Audio volume meter for VoiceOrb
+      try {
+        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+        if (AudioCtx) {
+          const audioCtx = new AudioCtx();
+          audioContextRef.current = audioCtx;
+          const source = audioCtx.createMediaStreamSource(stream);
+          const analyser = audioCtx.createAnalyser();
+          analyser.fftSize = 256;
+          source.connect(analyser);
+
+          const dataArray = new Uint8Array(analyser.frequencyBinCount);
+          const updateVolume = () => {
+            analyser.getByteFrequencyData(dataArray);
+            let sum = 0;
+            for (let i = 0; i < dataArray.length; i++) {
+              sum += dataArray[i];
+            }
+            const avg = sum / dataArray.length;
+            levelRef.current = Math.min(1, avg / 60);
+            rafRef.current = requestAnimationFrame(updateVolume);
+          };
+          updateVolume();
+        }
+      } catch (err) {
+        console.warn("Audio meter setup skipped:", err);
+      }
+
+      // Determine supported mime type
+      let mimeType = "audio/webm";
+      if (!MediaRecorder.isTypeSupported("audio/webm")) {
+        if (MediaRecorder.isTypeSupported("audio/mp4")) mimeType = "audio/mp4";
+        else mimeType = "";
+      }
+
+      const recorder = mimeType
+        ? new MediaRecorder(stream, { mimeType })
+        : new MediaRecorder(stream);
+      mediaRecorderRef.current = recorder;
+      audioChunksRef.current = [];
+
+      recorder.ondataavailable = (e) => {
+        if (e.data && e.data.size > 0) {
+          audioChunksRef.current.push(e.data);
+        }
+      };
+
+      recorder.onstop = async () => {
+        const finalBlob = new Blob(audioChunksRef.current, {
+          type: recorder.mimeType || "audio/webm",
+        });
+
+        // Convert to Base64
+        const reader = new FileReader();
+        reader.onloadend = () => {
+          const base64Data = (reader.result as string)?.split(",")[1];
+          if (base64Data && wsRef.current?.readyState === WebSocket.OPEN) {
+            setState("thinking");
+            wsRef.current.send(
+              JSON.stringify({
+                type: "audio_blob",
+                mimeType: finalBlob.type || "audio/webm",
+                data: base64Data,
+              })
+            );
+          }
+        };
+        reader.readAsDataURL(finalBlob);
+
+        // Cleanup stream & audio context
+        stream.getTracks().forEach((track) => track.stop());
+        if (audioContextRef.current) {
+          audioContextRef.current.close().catch(() => {});
+          audioContextRef.current = null;
+        }
+        if (rafRef.current) cancelAnimationFrame(rafRef.current);
+        levelRef.current = 0;
+        setRecordingSeconds(0);
+        if (timerRef.current) clearInterval(timerRef.current);
+      };
+
+      recorder.start(250);
+      setState("listening");
+
+      // Optional real-time speech recognition for live on-screen text preview
+      try {
+        const SpeechRec =
+          (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+        if (SpeechRec) {
+          const recognition = new SpeechRec();
+          recognition.continuous = true;
+          recognition.interimResults = true;
+          const langMap: Record<string, string> = {
+            hi: "hi-IN",
+            en: "en-IN",
+            gu: "gu-IN",
+            ta: "ta-IN",
+            te: "te-IN",
+            pa: "pa-IN",
+          };
+          recognition.lang = langMap[lang] || "hi-IN";
+          recognition.onresult = (ev: any) => {
+            let transcript = "";
+            for (let i = ev.resultIndex; i < ev.results.length; i++) {
+              transcript += ev.results[i][0].transcript;
+            }
+            if (transcript) setLiveTranscript(transcript);
+          };
+          recognition.onerror = () => {};
+          recognition.onend = () => {};
+          recognition.start();
+          recognitionRef.current = recognition;
+        }
+      } catch (_) {}
+
+      // Recording elapsed timer
+      setRecordingSeconds(0);
+      timerRef.current = setInterval(() => {
+        setRecordingSeconds((s) => s + 1);
+      }, 1000);
+    } catch (err: any) {
+      console.error("Microphone access error:", err);
+      setMicError("Microphone access nahi mila. Kripya browser settings mein mic allow karein.");
       setState("idle");
-      levelRef.current = 0;
-    };
+    }
+  };
 
-    return recognition;
+  const stopRecording = () => {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch (_) {}
+      recognitionRef.current = null;
+    }
+    setLiveTranscript("");
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
+      mediaRecorderRef.current.stop();
+    }
   };
 
   const toggleMic = () => {
-    if ("speechSynthesis" in window && window.speechSynthesis.speaking) {
-      window.speechSynthesis.cancel();
-      setState("idle");
+    if (state === "speaking") {
+      stopSpeaking();
+      return;
     }
-
-    if (isRecording) {
-      try {
-        recognitionRef.current?.stop();
-      } catch (_) {}
-      setIsRecording(false);
-      setState("idle");
+    if (state === "listening") {
+      stopRecording();
     } else {
-      if (!recognitionRef.current) {
-        recognitionRef.current = initSpeechRecognition();
-      }
-      try {
-        recognitionRef.current?.start();
-      } catch (e) {
-        console.warn("Could not start recognition:", e);
-      }
+      startRecording();
     }
   };
 
+  // WebSocket lifecycle
   useEffect(() => {
     let cancelled = false;
     let ws: WebSocket | null = null;
@@ -121,8 +305,9 @@ function CallContent() {
             if (ws && ws.readyState === WebSocket.OPEN) {
               ws.send(JSON.stringify({ type: "user_speech", text: topic }));
               setCaptions((c) => [...c, { who: "student", text: topic }]);
+              setState("thinking");
             }
-          }, 800);
+          }, 600);
         }
       };
 
@@ -130,54 +315,21 @@ function CallContent() {
         if (typeof ev.data === "string") {
           try {
             const msg = JSON.parse(ev.data);
+
             if (msg.type === "transcript") {
-              setCaptions((c) => [...c.slice(-30), { who: msg.role, text: msg.text }]);
+              setCaptions((c) => [...c.slice(-40), { who: msg.role, text: msg.text }]);
 
               if (msg.role === "saathi") {
-                setState("speaking");
-                levelRef.current = 0.85;
-
-                try {
-                  recognitionRef.current?.stop();
-                } catch (_) {}
-                setIsRecording(false);
-
-                if ("speechSynthesis" in window) {
-                  window.speechSynthesis.cancel();
-                  const utterance = new SpeechSynthesisUtterance(msg.text);
-                  const voiceLangMap: Record<string, string> = {
-                    hi: "hi-IN",
-                    en: "en-IN",
-                    gu: "gu-IN",
-                    ta: "ta-IN",
-                    te: "te-IN",
-                    pa: "pa-IN",
-                  };
-                  utterance.lang = voiceLangMap[lang] || "hi-IN";
-                  utterance.rate = 1.0;
-                  utterance.onend = () => {
-                    setState("idle");
-                    levelRef.current = 0;
-                  };
-                  utterance.onerror = () => {
-                    setState("idle");
-                    levelRef.current = 0;
-                  };
-                  window.speechSynthesis.speak(utterance);
-                } else {
-                  setTimeout(() => {
-                    setState("idle");
-                    levelRef.current = 0;
-                  }, 3000);
-                }
+                speakText(msg.text);
               }
             }
+
             if (msg.type === "canvas") {
               setCards((cs) => [...cs, msg.card]);
               setCanvasOpen(true);
             }
           } catch (e) {
-            console.error("Parse error:", e);
+            console.error("Message parse error:", e);
           }
         }
       };
@@ -193,24 +345,27 @@ function CallContent() {
     return () => {
       cancelled = true;
       ws?.close();
-      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
-      try {
-        recognitionRef.current?.stop();
-      } catch (_) {}
+      stopSpeaking();
+      if (audioStreamRef.current) {
+        audioStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+      if (timerRef.current) clearInterval(timerRef.current);
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
     };
   }, [lang]);
 
-  const handleSendText = (e: React.FormEvent) => {
+  // Send Text Input
+  const handleSendText = (e: FormEvent) => {
     e.preventDefault();
-    if (!inputVal.trim() || wsRef.current?.readyState !== WebSocket.OPEN) return;
+    const text = inputVal.trim();
+    if (!text || wsRef.current?.readyState !== WebSocket.OPEN) return;
 
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.cancel();
-    }
+    stopSpeaking();
+    stopRecording();
 
-    wsRef.current.send(JSON.stringify({ type: "user_speech", text: inputVal.trim() }));
+    setState("thinking");
+    wsRef.current.send(JSON.stringify({ type: "user_speech", text }));
     setInputVal("");
-    setState("idle");
   };
 
   const langLabels: Record<string, string> = {
@@ -223,27 +378,24 @@ function CallContent() {
   };
 
   return (
-    <div className="min-h-screen bg-paper text-ink flex flex-col justify-between">
-      {/* Centered Main Container */}
-      <div className="w-full max-w-2xl mx-auto flex-1 flex flex-col justify-between p-4 md:p-6">
+    <div className="min-h-screen bg-paper text-ink flex flex-col justify-between selection:bg-soft selection:text-ink">
+      <div className="w-full max-w-xl mx-auto flex-1 flex flex-col justify-between p-4 sm:p-6 min-h-screen">
         
-        {/* Header */}
-        <header className="flex items-center justify-between pb-4 border-b border-ink/10">
+        {/* Top Header */}
+        <header className="flex items-center justify-between pb-3 border-b border-ink/10">
           <Link
             href="/"
-            className="flex items-center gap-1.5 text-sm font-medium text-ink/70 hover:text-ink transition-colors px-3 py-1.5 rounded-full hover:bg-black/5"
+            onClick={stopSpeaking}
+            className="flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-full border border-ink/15 hover:bg-ink/5 transition-all"
           >
-            <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15 19l-7-7 7-7" />
-            </svg>
-            Wapas
+            ← Wapas
           </Link>
 
           <div className="flex items-center gap-2">
-            <span className="font-display text-2xl font-semibold tracking-tight text-ink">
+            <span className="font-display text-xl font-bold tracking-tight text-ink">
               Saathi
             </span>
-            <span className="text-xs bg-accent/10 text-accent font-medium px-2 py-0.5 rounded-md border border-accent/20">
+            <span className="text-[11px] font-medium bg-accent/10 text-accent px-2 py-0.5 rounded-full border border-accent/20">
               {langLabels[lang] || "हिंदी"}
             </span>
           </div>
@@ -260,79 +412,134 @@ function CallContent() {
                 connected ? "bg-emerald-500 animate-pulse" : "bg-amber-500"
               }`}
             />
-            {connected ? "Live" : "Connecting"}
+            {connected ? "Connected" : "Reconnecting"}
           </div>
         </header>
 
-        {/* Center: Voice Orb & Interactive Mic Control */}
-        <div className="my-6 flex flex-col items-center justify-center">
+        {/* Center: Voice Orb & Interactive Listening Display */}
+        <div className="my-auto flex flex-col items-center justify-center py-4">
           <div
             onClick={toggleMic}
-            className="cursor-pointer transition-transform active:scale-95 flex flex-col items-center"
-            title="Click orb to speak"
+            className="cursor-pointer transition-transform active:scale-95 flex flex-col items-center p-2 rounded-full hover:bg-black/5"
+            title={state === "listening" ? "Stop recording" : "Click to speak"}
           >
-            <VoiceOrb size={190} state={state} level={levelRef.current} />
+            <VoiceOrb size={190} state={state === "thinking" ? "idle" : state} level={levelRef.current} />
           </div>
 
-          {/* Dedicated Voice Button */}
-          <button
-            type="button"
-            onClick={toggleMic}
-            className={`mt-5 flex items-center gap-2.5 px-6 py-2.5 rounded-full text-sm font-medium transition-all shadow-sm border ${
-              state === "speaking"
-                ? "bg-amber-50 text-amber-900 border-amber-200 shadow-amber-100"
-                : isRecording
-                ? "bg-rose-600 text-white border-rose-600 shadow-rose-200 animate-pulse"
-                : "bg-paper text-ink border-ink/20 hover:border-accent hover:text-accent hover:shadow"
-            }`}
-          >
-            {state === "speaking" ? (
-              <>
-                <svg className="w-4 h-4 animate-bounce" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M15.536 8.464a5 5 0 010 7.072m2.828-9.9a9 9 0 010 12.728M5.586 15H4a1 1 0 01-1-1v-4a1 1 0 011-1h1.586l4.707-4.707C10.923 3.663 12 4.109 12 5v14c0 .891-1.077 1.337-1.707.707L5.586 15z" />
-                </svg>
-                <span>Saathi bol rahi hai...</span>
-              </>
-            ) : isRecording ? (
-              <>
-                <span className="w-2.5 h-2.5 rounded-full bg-white animate-ping" />
-                <span>Sun rahi hoon... (Boliye, phir click karein)</span>
-              </>
-            ) : (
-              <>
-                <svg className="w-4 h-4 text-accent" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
-                </svg>
-                <span>Tap to Speak (Boliye)</span>
-              </>
+          {/* Status Badge */}
+          <div className="mt-3 text-center">
+            {state === "speaking" && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-accent/10 text-accent border border-accent/20 text-xs font-medium animate-pulse">
+                <span>🔊</span> Saathi bol rahi hai...
+              </span>
             )}
-          </button>
+            {state === "listening" && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-medium animate-pulse">
+                <span className="w-2 h-2 rounded-full bg-rose-600 animate-ping" />
+                Aapki aawaz sun rahi hoon ({recordingSeconds}s)...
+              </span>
+            )}
+            {state === "thinking" && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-medium animate-pulse">
+                <span>⏳</span> Saathi samajh rahi hai...
+              </span>
+            )}
+            {state === "idle" && (
+              <span className="text-xs text-ink/60">
+                Aapki baari — button dabakar boliye ya likhiye
+              </span>
+            )}
+          </div>
+
+          {/* Live speech preview if available */}
+          {liveTranscript && state === "listening" && (
+            <p className="mt-2 text-xs italic text-ink/70 max-w-sm text-center px-4 py-1.5 rounded-lg bg-white/70 border border-ink/10">
+              &quot;{liveTranscript}&quot;
+            </p>
+          )}
+
+          {/* Mic error notice if blocked */}
+          {micError && (
+            <div className="mt-2 text-xs text-rose-700 bg-rose-50 border border-rose-200 rounded-xl p-2.5 max-w-xs text-center">
+              <p className="font-medium">{micError}</p>
+              <button
+                type="button"
+                onClick={startRecording}
+                className="mt-1 text-[11px] underline font-semibold text-rose-800"
+              >
+                Dubara koshish karein
+              </button>
+            </div>
+          )}
+
+          {/* Big Tactile Speak / Stop Control Button */}
+          <div className="mt-4 flex items-center gap-3">
+            <button
+              type="button"
+              onClick={toggleMic}
+              className={`px-6 py-3.5 rounded-2xl text-sm font-semibold transition-all shadow-md active:scale-95 flex items-center gap-2 cursor-pointer ${
+                state === "listening"
+                  ? "bg-rose-600 text-white shadow-rose-200 animate-pulse hover:bg-rose-700"
+                  : state === "speaking"
+                  ? "bg-ink text-paper hover:bg-ink/90"
+                  : "bg-accent text-white shadow-accent/25 hover:bg-accent/95"
+              }`}
+            >
+              {state === "listening" ? (
+                <>
+                  <span className="w-2.5 h-2.5 rounded-full bg-white" />
+                  <span>Sunna band karein & Bhejein</span>
+                </>
+              ) : state === "speaking" ? (
+                <>
+                  <span>⏹️</span>
+                  <span>Roko (Interrupt)</span>
+                </>
+              ) : (
+                <>
+                  <span className="text-base">🎙️</span>
+                  <span>Boliye (Tap to Speak)</span>
+                </>
+              )}
+            </button>
+
+            {state === "speaking" && (
+              <button
+                type="button"
+                onClick={stopSpeaking}
+                className="px-3.5 py-3.5 rounded-2xl border border-ink/15 text-xs text-ink/70 hover:bg-ink/5"
+                title="Mute audio"
+              >
+                🔇 Mute
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* Conversation Stream (Clean Center Box) */}
-        <div className="flex-1 w-full max-h-[36vh] overflow-y-auto space-y-3 p-4 rounded-2xl bg-black/[0.03] border border-ink/10 shadow-inner">
+        {/* Conversation Stream (Chat transcript) */}
+        <div className="w-full max-h-[35vh] overflow-y-auto space-y-2.5 p-3.5 rounded-2xl bg-white/80 border border-ink/10 shadow-xs">
           {captions.length === 0 && (
-            <div className="h-full flex items-center justify-center py-8 text-center text-xs text-ink/40 italic">
+            <div className="py-6 text-center text-xs text-ink/40 italic">
               Saathi se connect ho rahe hain...
             </div>
           )}
           {captions.map((c, i) => (
             <div
               key={i}
-              className={`p-3.5 rounded-2xl text-sm leading-relaxed transition-all ${
+              className={`p-3 rounded-2xl text-sm leading-relaxed transition-all ${
                 c.who === "saathi"
-                  ? "bg-paper text-ink shadow-sm border border-ink/10 mr-8 rounded-tl-sm"
-                  : "bg-accent/10 text-ink ml-8 text-right border border-accent/20 rounded-tr-sm"
+                  ? "bg-paper text-ink shadow-2xs border border-ink/10 mr-6 rounded-tl-xs"
+                  : "bg-accent/10 text-ink ml-6 text-right border border-accent/20 rounded-tr-xs"
               }`}
             >
-              <div className="flex items-center gap-1.5 mb-1 opacity-60 text-[11px] font-semibold uppercase tracking-wider">
+              <div className="flex items-center gap-1.5 mb-1 opacity-70 text-[11px] font-bold uppercase tracking-wider">
                 {c.who === "saathi" ? (
                   <span className="text-accent flex items-center gap-1">
                     <span className="w-1.5 h-1.5 rounded-full bg-accent inline-block" />
                     Saathi
                   </span>
                 ) : (
-                  <span className="ml-auto">Aap</span>
+                  <span className="ml-auto text-ink/80">Aap</span>
                 )}
               </div>
               <p className="whitespace-pre-wrap">{c.text}</p>
@@ -341,69 +548,53 @@ function CallContent() {
           <div ref={chatBottomRef} />
         </div>
 
-        {/* Bottom Typing Bar & Action Controls */}
-        <div className="pt-4 space-y-3">
-          {/* Main Comfortable Text Input */}
+        {/* Bottom Typing Bar */}
+        <div className="pt-3 space-y-2">
           <form onSubmit={handleSendText} className="flex items-center gap-2">
-            <div className="relative flex-1">
-              <input
-                className="w-full rounded-2xl border border-ink/20 bg-paper py-3.5 pl-4 pr-12 text-sm text-ink placeholder:text-ink/40 shadow-sm focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent transition-all"
-                placeholder="Yahan type karke sawaal poochein (e.g. Photosynthesis kya hai)..."
-                value={inputVal}
-                onChange={(e) => setInputVal(e.target.value)}
-              />
-              {inputVal.trim() && (
-                <button
-                  type="button"
-                  onClick={() => setInputVal("")}
-                  className="absolute right-3.5 top-1/2 -translate-y-1/2 text-ink/30 hover:text-ink/60 text-xs"
-                >
-                  ✕
-                </button>
-              )}
-            </div>
-
+            <input
+              type="text"
+              className="flex-1 rounded-2xl border border-ink/20 bg-white py-3 pl-4 pr-3 text-sm text-ink placeholder:text-ink/40 shadow-xs focus:outline-none focus:ring-2 focus:ring-accent focus:border-transparent transition-all"
+              placeholder="Yahan type karein (e.g. Photosynthesis kaise hota hai)..."
+              value={inputVal}
+              onChange={(e) => setInputVal(e.target.value)}
+            />
             <button
               type="submit"
               disabled={!inputVal.trim()}
-              className="rounded-2xl bg-accent px-5 py-3.5 text-sm font-medium text-paper hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed shadow-sm transition-all flex items-center gap-1.5"
+              className="rounded-2xl bg-accent px-5 py-3 text-sm font-semibold text-white hover:bg-accent/90 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs active:scale-95 transition-all shrink-0"
             >
-              <span>Bhejein</span>
-              <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M14 5l7 7m0 0l-7 7m7-7H3" />
-              </svg>
+              Bhejo →
             </button>
           </form>
 
-          {/* Footer Action Bar */}
-          <div className="flex items-center justify-between text-xs text-ink/60 px-1 pt-1">
+          {/* Quick Actions Footer */}
+          <div className="flex items-center justify-between text-xs text-ink/60 px-1">
             <div className="flex items-center gap-2">
               <button
                 type="button"
                 onClick={() => setCanvasOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-ink/15 hover:border-accent hover:text-accent transition-colors bg-paper"
+                className="flex items-center gap-1 px-3 py-1 rounded-full border border-ink/15 hover:border-accent hover:text-accent bg-paper transition-all"
               >
-                <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" />
-                </svg>
-                <span>Notes ({cards.length})</span>
+                <span>📝 Notes ({cards.length})</span>
               </button>
-
               <button
                 type="button"
                 onClick={() => setCaptions([])}
-                className="px-3 py-1.5 rounded-full border border-ink/15 hover:border-ink/40 transition-colors bg-paper"
+                className="px-2.5 py-1 rounded-full border border-ink/15 hover:bg-ink/5 bg-paper transition-all"
               >
-                Clear Chat
+                Clear
               </button>
             </div>
 
             <button
               type="button"
-              onClick={() => router.push("/")}
-              className="text-red-600 hover:text-red-700 font-medium px-3 py-1.5 rounded-full hover:bg-red-50 transition-colors"
+              onClick={() => {
+                stopSpeaking();
+                router.push("/");
+              }}
+              className="text-red-600 hover:text-red-700 font-medium px-3 py-1 rounded-full hover:bg-red-50 transition-colors"
             >
-              End Call
+              Call Khatam
             </button>
           </div>
         </div>
@@ -413,19 +604,5 @@ function CallContent() {
       {/* Slide-up Notes / Canvas Sheet */}
       <CanvasSheet cards={cards} open={canvasOpen} onClose={() => setCanvasOpen(false)} />
     </div>
-  );
-}
-
-export default function Call() {
-  return (
-    <Suspense
-      fallback={
-        <div className="min-h-screen bg-paper flex items-center justify-center font-display text-ink">
-          Saathi shuru ho raha hai...
-        </div>
-      }
-    >
-      <CallContent />
-    </Suspense>
   );
 }
