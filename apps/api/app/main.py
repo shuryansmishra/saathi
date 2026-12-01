@@ -13,8 +13,11 @@ structlog.configure(processors=[structlog.processors.TimeStamper(fmt="iso"),
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    async with engine.begin() as conn:
-        await conn.run_sync(Base.metadata.create_all)   # Alembic replaces this
+    try:
+        async with engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)   # Alembic replaces this
+    except Exception as e:
+        structlog.get_logger().warning("db_startup_skipped", error=str(e))
     yield
 
 
