@@ -1,0 +1,14 @@
+/* Warm paper palette - one accent, ink-dark text. See packages/ui-kit/tokens.css */
+:root {
+  --paper: #F7F2E8;
+  --paper-dark: #211E1A;
+  --ink: #2A2520;
+  --ink-dark: #EDE6DA;
+  --accent: #C4501B;
+  --accent-soft: #E8B49A;
+  --sage: #7A8B6F;
+  --radius-lg: 22px;
+  --font-body: "Noto Sans", "Noto Sans Devanagari", "Noto Sans Gujarati",
+    "Noto Sans Tamil", "Noto Sans Telugu", "Noto Sans Gurmukhi", sans-serif;
+}
+[data-theme="dark"] { --paper: var(--paper-dark); --ink: var(--ink-dark); }

@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+node_modules/
+.next/
+dist/
+ml/data/raw/
+*.ipynb_checkpoints
+.DS_Store
+.venv/
+venv/
+.turbo/
