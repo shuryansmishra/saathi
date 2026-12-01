@@ -10,11 +10,6 @@ services:
     envVars:
       - key: NODE_VERSION
         value: 20.x
-      - key: NEXT_PUBLIC_AGENT_WS
-        fromService:
-          type: web
-          name: agent
-          property: host
 
   # 2. FastAPI Backend API (Path: /api)
   - type: web
@@ -30,8 +25,8 @@ services:
       - key: GEMINI_API_KEY
         sync: false
 
-  # 3. FastAPI Voice Agent (Internal Private Service / WebSocket)
-  - type: pserv # Private Service (Internal)
+  # 3. FastAPI Voice Agent (WebSocket)
+  - type: web
     name: agent
     runtime: python
     rootDir: apps/agent
